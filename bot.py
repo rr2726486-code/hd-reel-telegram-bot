@@ -1,15 +1,18 @@
 import os
 import re
 import uuid
+import time
 import asyncio
 import logging
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import yt_dlp
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters, ContextTypes
 
 BOT_TOKEN = (os.getenv("BOT_TOKEN") or "9008256144:AAFiSyOvkjtOT0XuNb0RjFkyEWwynullBw4").strip()
+KEEP_ALIVE_INTERVAL = int(os.getenv("KEEP_ALIVE_INTERVAL", "240"))
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -31,6 +34,11 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"OK - Made by Suraj")
 
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-type", "text/plain; charset=utf-8")
+        self.end_headers()
+
     def log_message(self, format, *args):
         return
 
@@ -39,6 +47,32 @@ def start_health_server():
     port = int(os.getenv("PORT", "10000"))
     server = HTTPServer(("0.0.0.0", port), HealthHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+
+def get_self_url() -> str:
+    render_url = (os.getenv("RENDER_EXTERNAL_URL") or os.getenv("SELF_URL") or "").strip().rstrip("/")
+    if render_url:
+        return render_url
+    port = os.getenv("PORT", "10000")
+    return f"http://127.0.0.1:{port}"
+
+
+def keep_alive_loop():
+    target_url = get_self_url()
+    time.sleep(15)
+    while True:
+        try:
+            req = urllib.request.Request(f"{target_url}/", headers={"User-Agent": "KeepAlive-Made-By-Suraj"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                logging.info(f"Keep-alive ping {target_url} -> {resp.status}")
+        except Exception as e:
+            logging.warning(f"Keep-alive ping failed: {e}")
+        time.sleep(KEEP_ALIVE_INTERVAL)
+
+
+def start_keep_alive():
+    thread = threading.Thread(target=keep_alive_loop, daemon=True)
     thread.start()
 
 
@@ -164,6 +198,7 @@ def main():
         return
 
     start_health_server()
+    start_keep_alive()
 
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
