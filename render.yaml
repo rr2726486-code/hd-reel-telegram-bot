@@ -1,0 +1,9 @@
+services:
+  - type: worker
+    name: insta-reel-downloader-bot
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: BOT_TOKEN
+        value: 9008256144:AAFiSyOvkjtOT0XuNb0RjFkyEWwynullBw4
