@@ -23,7 +23,6 @@ INSTA_REGEX = re.compile(
     r"(https?://(?:www\.)?instagram\.com/(?:reel|reels|p)/[A-Za-z0-9_-]+)"
 )
 
-# user_id -> clean_url
 PENDING_REELS = {}
 
 
@@ -77,11 +76,23 @@ def start_keep_alive():
 
 
 def get_format_for_quality(quality: str) -> str:
+    # Always prioritize combined audio+video MP4 streams first so audio is never missing
+    # even when ffmpeg is not installed on the server.
     if quality == "4k":
-        return "bestvideo[height<=2160][ext=mp4]+bestaudio[ext=m4a]/best[height<=2160][ext=mp4]/bestvideo[height<=2160]+bestaudio/best"
+        return (
+            "best[acodec!=none][vcodec!=none][height<=2160][ext=mp4]/"
+            "best[acodec!=none][vcodec!=none][ext=mp4]/"
+            "bestvideo[height<=2160][ext=mp4]+bestaudio[ext=m4a]/"
+            "best[acodec!=none][vcodec!=none]/best"
+        )
     if quality == "1080":
-        return "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/bestvideo[height<=1080]+bestaudio/best"
-    return "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+        return (
+            "best[acodec!=none][vcodec!=none][height<=1080][ext=mp4]/"
+            "best[acodec!=none][vcodec!=none][ext=mp4]/"
+            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/"
+            "best[acodec!=none][vcodec!=none]/best"
+        )
+    return "best[acodec!=none][vcodec!=none][ext=mp4]/best[acodec!=none][vcodec!=none]/best"
 
 
 def download_reel(url: str, output_path: str, quality: str = "1080") -> str:
@@ -128,8 +139,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     keyboard = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🎬 1080p HD", callback_data="q:1080"),
-            InlineKeyboardButton("🔥 4K Ultra HD", callback_data="q:4k"),
+            InlineKeyboardButton("🎬 1080p HD (With Audio)", callback_data="q:1080"),
+            InlineKeyboardButton("🔥 4K Ultra HD (With Audio)", callback_data="q:4k"),
         ]
     ])
 
@@ -159,7 +170,7 @@ async def handle_quality_button(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     label = "4K Ultra HD" if quality == "4k" else "1080p HD"
-    await query.edit_message_text(f"⏳ **{label}** mein Reel download ho rahi hai, thoda intezar karein...", parse_mode="Markdown")
+    await query.edit_message_text(f"⏳ **{label}** mein Reel (Audio ke saath) download ho rahi hai, thoda intezar karein...", parse_mode="Markdown")
 
     file_name = f"reel_{uuid.uuid4().hex}.mp4"
 
@@ -175,7 +186,7 @@ async def handle_quality_button(update: Update, context: ContextTypes.DEFAULT_TY
         with open(file_name, "rb") as video_file:
             await query.message.reply_video(
                 video=video_file,
-                caption=f"✅ Downloaded in **{label}**\n\n✨ *Made by Suraj*",
+                caption=f"✅ Downloaded in **{label}** (With Audio)\n\n✨ *Made by Suraj*",
                 parse_mode="Markdown",
                 supports_streaming=True
             )
