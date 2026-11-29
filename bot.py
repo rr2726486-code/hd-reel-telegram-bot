@@ -3,12 +3,13 @@ import re
 import uuid
 import asyncio
 import logging
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import yt_dlp
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 
-DEFAULT_TOKEN = "9008256144:AAFiSyOvkjtOT0XuNb0RjFkyEWwynullBw4"
-BOT_TOKEN = (os.getenv("BOT_TOKEN") or DEFAULT_TOKEN).strip()
+BOT_TOKEN = (os.getenv("BOT_TOKEN") or "9008256144:AAFiSyOvkjtOT0XuNb0RjFkyEWwynullBw4").strip()
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -18,6 +19,24 @@ logging.basicConfig(
 INSTA_REGEX = re.compile(
     r"(https?://(?:www\.)?instagram\.com/(?:reel|reels|p)/[A-Za-z0-9_-]+)"
 )
+
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"OK - Made by Suraj")
+
+    def log_message(self, format, *args):
+        return
+
+
+def start_health_server():
+    port = int(os.getenv("PORT", "10000"))
+    server = HTTPServer(("0.0.0.0", port), HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
 
 
 def download_reel(url: str, output_path: str) -> str:
@@ -95,6 +114,8 @@ def main():
     if not BOT_TOKEN:
         print("ERROR: BOT_TOKEN missing hai!")
         return
+
+    start_health_server()
 
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
