@@ -2,6 +2,7 @@ import os
 import re
 import uuid
 import time
+import shutil
 import asyncio
 import logging
 import threading
@@ -24,6 +25,23 @@ INSTA_REGEX = re.compile(
 )
 
 PENDING_REELS = {}
+
+
+def resolve_ffmpeg_location() -> str | None:
+    sys_ffmpeg = shutil.which("ffmpeg")
+    if sys_ffmpeg:
+        return sys_ffmpeg
+    try:
+        import imageio_ffmpeg
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and os.path.exists(exe):
+            return exe
+    except Exception as e:
+        logging.warning(f"imageio-ffmpeg not available: {e}")
+    return None
+
+
+FFMPEG_PATH = resolve_ffmpeg_location()
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -76,23 +94,20 @@ def start_keep_alive():
 
 
 def get_format_for_quality(quality: str) -> str:
-    # Always prioritize combined audio+video MP4 streams first so audio is never missing
-    # even when ffmpeg is not installed on the server.
-    if quality == "4k":
+    if FFMPEG_PATH:
+        if quality == "4k":
+            return (
+                "bestvideo[height<=2160]+bestaudio/"
+                "best[acodec!=none][vcodec!=none][height<=2160]/"
+                "bestvideo+bestaudio/best"
+            )
         return (
-            "best[acodec!=none][vcodec!=none][height<=2160][ext=mp4]/"
-            "best[acodec!=none][vcodec!=none][ext=mp4]/"
-            "bestvideo[height<=2160][ext=mp4]+bestaudio[ext=m4a]/"
-            "best[acodec!=none][vcodec!=none]/best"
+            "bestvideo[height<=1080]+bestaudio/"
+            "best[acodec!=none][vcodec!=none][height<=1080]/"
+            "bestvideo+bestaudio/best"
         )
-    if quality == "1080":
-        return (
-            "best[acodec!=none][vcodec!=none][height<=1080][ext=mp4]/"
-            "best[acodec!=none][vcodec!=none][ext=mp4]/"
-            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/"
-            "best[acodec!=none][vcodec!=none]/best"
-        )
-    return "best[acodec!=none][vcodec!=none][ext=mp4]/best[acodec!=none][vcodec!=none]/best"
+    # Fallback when ffmpeg is missing: strictly pick a single file that has BOTH audio and video
+    return "best[acodec!=none][vcodec!=none][ext=mp4]/best[acodec!=none][vcodec!=none]/best[acodec!=none]"
 
 
 def download_reel(url: str, output_path: str, quality: str = "1080") -> str:
@@ -103,7 +118,11 @@ def download_reel(url: str, output_path: str, quality: str = "1080") -> str:
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
+        "postprocessor_args": {"merger": ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]},
     }
+    if FFMPEG_PATH:
+        ydl_opts["ffmpeg_location"] = FFMPEG_PATH
+
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         ydl.download([url])
     return output_path
@@ -170,7 +189,7 @@ async def handle_quality_button(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     label = "4K Ultra HD" if quality == "4k" else "1080p HD"
-    await query.edit_message_text(f"⏳ **{label}** mein Reel (Audio ke saath) download ho rahi hai, thoda intezar karein...", parse_mode="Markdown")
+    await query.edit_message_text(f"⏳ **{label}** mein Reel (Audio merge ke saath) download ho rahi hai, thoda intezar karein...", parse_mode="Markdown")
 
     file_name = f"reel_{uuid.uuid4().hex}.mp4"
 
@@ -208,6 +227,7 @@ def main():
         print("ERROR: BOT_TOKEN missing hai!")
         return
 
+    logging.info(f"FFmpeg binary resolved at: {FFMPEG_PATH}")
     start_health_server()
     start_keep_alive()
 
