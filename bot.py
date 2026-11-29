@@ -6,8 +6,8 @@ import logging
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import yt_dlp
-from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters, ContextTypes
 
 BOT_TOKEN = (os.getenv("BOT_TOKEN") or "9008256144:AAFiSyOvkjtOT0XuNb0RjFkyEWwynullBw4").strip()
 
@@ -19,6 +19,9 @@ logging.basicConfig(
 INSTA_REGEX = re.compile(
     r"(https?://(?:www\.)?instagram\.com/(?:reel|reels|p)/[A-Za-z0-9_-]+)"
 )
+
+# user_id -> clean_url
+PENDING_REELS = {}
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -39,10 +42,18 @@ def start_health_server():
     thread.start()
 
 
-def download_reel(url: str, output_path: str) -> str:
+def get_format_for_quality(quality: str) -> str:
+    if quality == "4k":
+        return "bestvideo[height<=2160][ext=mp4]+bestaudio[ext=m4a]/best[height<=2160][ext=mp4]/bestvideo[height<=2160]+bestaudio/best"
+    if quality == "1080":
+        return "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/bestvideo[height<=1080]+bestaudio/best"
+    return "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+
+
+def download_reel(url: str, output_path: str, quality: str = "1080") -> str:
     ydl_opts = {
         "outtmpl": output_path,
-        "format": "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best",
+        "format": get_format_for_quality(quality),
         "merge_output_format": "mp4",
         "noplaylist": True,
         "quiet": True,
@@ -56,14 +67,14 @@ def download_reel(url: str, output_path: str) -> str:
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     welcome_text = (
         "👋 Namaste! Mujhe kisi bhi public **Instagram Reel** ka link bhejein, "
-        "main use High Quality mein download karke dunga.\n\n"
+        "aur neeche se **1080p** ya **4K** quality chunein.\n\n"
         "✨ *Made by Suraj*"
     )
     await update.message.reply_text(welcome_text, parse_mode="Markdown")
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message or not update.message.text:
+    if not update.message or not update.message.text or not update.effective_user:
         return
 
     text = update.message.text.strip()
@@ -78,32 +89,69 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     clean_url = match.group(1)
-    status_msg = await update.message.reply_text("⏳ High quality mein Reel download ho rahi hai, thoda intezar karein...")
+    user_id = update.effective_user.id
+    PENDING_REELS[user_id] = clean_url
+
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🎬 1080p HD", callback_data="q:1080"),
+            InlineKeyboardButton("🔥 4K Ultra HD", callback_data="q:4k"),
+        ]
+    ])
+
+    await update.message.reply_text(
+        "🎥 **Kis quality mein download karna hai?**\n\n✨ *Made by Suraj*",
+        reply_markup=keyboard,
+        parse_mode="Markdown"
+    )
+
+
+async def handle_quality_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query or not update.effective_user:
+        return
+
+    await query.answer()
+    data = query.data or ""
+    if not data.startswith("q:"):
+        return
+
+    quality = data.split(":", 1)[1]
+    user_id = update.effective_user.id
+    clean_url = PENDING_REELS.get(user_id)
+
+    if not clean_url:
+        await query.edit_message_text("⚠️ Link expire ho gaya hai. Kripya dubara Instagram Reel ka link bhejein.")
+        return
+
+    label = "4K Ultra HD" if quality == "4k" else "1080p HD"
+    await query.edit_message_text(f"⏳ **{label}** mein Reel download ho rahi hai, thoda intezar karein...", parse_mode="Markdown")
 
     file_name = f"reel_{uuid.uuid4().hex}.mp4"
 
     try:
-        await asyncio.to_thread(download_reel, clean_url, file_name)
+        await asyncio.to_thread(download_reel, clean_url, file_name, quality)
 
         if not os.path.exists(file_name):
-            await status_msg.edit_text("❌ Video download nahi ho payi. Shayad link private hai ya expire ho gaya hai.")
+            await query.edit_message_text("❌ Video download nahi ho payi. Shayad link private hai ya expire ho gaya hai.")
             return
 
-        await status_msg.edit_text("📤 Telegram par bhej raha hoon...")
+        await query.edit_message_text(f"📤 **{label}** video Telegram par bhej raha hoon...", parse_mode="Markdown")
 
         with open(file_name, "rb") as video_file:
-            await update.message.reply_video(
+            await query.message.reply_video(
                 video=video_file,
-                caption="✅ Downloaded in High Quality\n\n✨ Made by Suraj",
+                caption=f"✅ Downloaded in **{label}**\n\n✨ *Made by Suraj*",
+                parse_mode="Markdown",
                 supports_streaming=True
             )
 
-        await status_msg.delete()
+        await query.delete_message()
 
     except Exception as e:
         logging.error(f"Error downloading reel: {e}")
-        await status_msg.edit_text(
-            "❌ Download fail ho gaya! Ho sakta hai account private ho ya Instagram ne temporary limit lagayi ho."
+        await query.edit_message_text(
+            "❌ Download fail ho gaya! Ho sakta hai account private ho, requested resolution available na ho, ya Instagram ne temporary limit lagayi ho."
         )
     finally:
         if os.path.exists(file_name):
@@ -123,6 +171,7 @@ def main():
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    app.add_handler(CallbackQueryHandler(handle_quality_button, pattern=r"^q:"))
 
     print("Bot chalu ho gaya hai... Made by Suraj")
     app.run_polling()
